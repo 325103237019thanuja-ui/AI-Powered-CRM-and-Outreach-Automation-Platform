@@ -6,12 +6,16 @@ Supports listing with filters, pagination, lead detail drawer view, and atomic c
 import json
 from datetime import datetime
 from typing import Optional, List, Literal
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, Query, HTTPException, status
 from pydantic import BaseModel
+
 from backend.app.core.db import transaction
-from backend.app.core.security import get_current_user
+from backend.app.core.security import get_current_user, require_roles
 from backend.app.repositories import leads_repo
 from backend.app.core.errors import ResourceNotFoundError
+from backend.app.services.audit_service import log_action
 
 router = APIRouter(prefix="/leads", tags=["Leads & Pipeline"])
 
@@ -20,6 +24,10 @@ ADMIN_ASSIGN_ROLES = ["admin", "campaign_manager"]
 
 class ClaimLeadRequest(BaseModel):
     user_id: Optional[str] = None
+
+
+class AssignLeadRequest(BaseModel):
+    user_id: UUID
 
 
 class LeadSummaryDTO(BaseModel):
@@ -262,4 +270,72 @@ def claim_lead(
         "assigned_to": str(lead_row["assigned_to"]),
         "claimed_at": lead_row["claimed_at"].isoformat(),
         "status": lead_row["status"]
+    }
+
+
+@router.post("/{id}/assign")
+def assign_lead(
+    id: str,
+    payload: AssignLeadRequest,
+    current_user: dict = Depends(require_roles(["admin"])),
+):
+    """Assign a lead to an active team member and record the action."""
+
+    user_id = str(payload.user_id)
+
+    with transaction() as conn:
+        with conn.cursor() as cur:
+            # Check whether the selected user is active.
+            cur.execute(
+                """
+                SELECT id
+                FROM users
+                WHERE id = %s AND is_active = TRUE;
+                """,
+                (user_id,),
+            )
+
+            if cur.fetchone() is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Active team member not found",
+                )
+
+            # Update the lead assignment.
+            cur.execute(
+                """
+                UPDATE opportunities
+                SET assigned_to = %s
+                WHERE id = %s
+                RETURNING id, assigned_to;
+                """,
+                (user_id, id),
+            )
+
+            updated = cur.fetchone()
+
+            if updated is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Lead with id '{id}' not found",
+                )
+
+        # Record the action in the same transaction.
+        log_action(
+            conn=conn,
+            actor=current_user["id"],
+            action="lead_assigned",
+            entity_type="opportunity",
+            entity_id=id,
+            details_dict={
+                "assigned_to": user_id,
+                "assigned_by": current_user["id"],
+                "assigned_by_role": current_user.get("role"),
+            },
+        )
+
+    return {
+        "id": str(updated[0]),
+        "assigned_to": str(updated[1]),
+        "message": "Lead assigned successfully",
     }
