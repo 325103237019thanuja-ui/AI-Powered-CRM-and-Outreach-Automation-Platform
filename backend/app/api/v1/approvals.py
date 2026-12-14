@@ -70,7 +70,7 @@ def _reconcile_existing_message(
     if message_status in {"queued", "unknown"}:
         result = provider.check_status(
             recipient,
-            sent_at - timedelta(seconds=30),
+            (sent_at or datetime.now(timezone.utc)) - timedelta(seconds=30),
             tracking_id=idempotency_key,
         )
         if result.outcome is StatusCheckOutcome.CONFIRMED_FOUND:
@@ -85,7 +85,7 @@ def _reconcile_existing_message(
         "message_id": str(message_id),
         "provider": "sendgrid",
         "status": message_status,
-        "sent_at": sent_at.isoformat(),
+        "sent_at": sent_at.isoformat() if sent_at else None,
         "reconciled": True,
     }
     if message_status in {"queued", "unknown"}:

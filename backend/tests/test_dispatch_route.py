@@ -1,6 +1,6 @@
 import hashlib
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -294,6 +294,44 @@ def test_repeated_idempotency_key_reconciles_without_resending(
     assert len(provider.check_status_calls) == 1
     args, kwargs = provider.check_status_calls[0]
     assert args[0] == "person@example.com"
+    assert kwargs["tracking_id"] == IDEMPOTENCY_KEY
+
+
+def test_reconciliation_handles_null_sent_at(
+    client, authenticated_user, monkeypatch
+):
+    database = DispatchDatabase(
+        "person@example.com",
+        existing_message=(
+            MESSAGE_ID,
+            "person@example.com",
+            "queued",
+            None,
+        ),
+    )
+    provider = configure_dispatch(
+        client,
+        authenticated_user,
+        monkeypatch,
+        database,
+        StatusCheckResult(StatusCheckOutcome.CONFIRMED_FOUND, "delivered"),
+    )
+
+    before_check = datetime.now(timezone.utc)
+    response = client.post(
+        "/api/v1/dispatch/send",
+        json={"draft_id": DRAFT_ID, "idempotency_key": IDEMPOTENCY_KEY},
+    )
+    after_check = datetime.now(timezone.utc)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "sent"
+    assert response.json()["sent_at"] is None
+    assert provider.send_calls == []
+    assert len(provider.check_status_calls) == 1
+    args, kwargs = provider.check_status_calls[0]
+    assert before_check - timedelta(seconds=32) <= args[1]
+    assert args[1] <= after_check - timedelta(seconds=28)
     assert kwargs["tracking_id"] == IDEMPOTENCY_KEY
 
 
