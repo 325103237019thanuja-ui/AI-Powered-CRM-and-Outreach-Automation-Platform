@@ -9,7 +9,7 @@ import SettingsPage from './Settings'
 import { maskSecret, resetMockAdminSettings } from '../../api/adminSettings'
 
 const ADMIN = { id: 'u-1', email: 'admin@example.com', role: 'admin' }
-const SECRET = 'sk-live-SUPERSECRET-9z8y7x6w'
+const SECRET = 'test-dummy-key-1234'
 
 let errorSpy
 let warnSpy
@@ -59,7 +59,7 @@ describe('maskSecret', () => {
   it('keeps masked values and cuts raw values down to the last 4 characters', () => {
     expect(maskSecret('sk-...abcd')).toBe('sk-...abcd')
     expect(maskSecret(SECRET)).toBe(`sk-...${SECRET.slice(-4)}`)
-    expect(maskSecret(SECRET)).not.toContain('SUPERSECRET')
+    expect(maskSecret(SECRET)).not.toContain('test-dummy-key')
     expect(maskSecret('')).toBe('Not set')
     expect(maskSecret('abc')).toBe('sk-...••••')
   })
@@ -117,9 +117,9 @@ describe('FE-41 API Keys tab (mock mode)', () => {
     await screen.findByText(/Gemini key updated/)
     const last4 = SECRET.slice(-4)
     expect(screen.getAllByText(new RegExp(`sk-\\.\\.\\.${last4}`)).length).toBeGreaterThan(0)
-    expect(document.body.textContent).not.toContain('SUPERSECRET')
-    expect(container.innerHTML).not.toContain('SUPERSECRET')
-    expect(consoleOutput()).not.toContain('SUPERSECRET')
+    expect(document.body.textContent).not.toContain('test-dummy-key')
+    expect(container.innerHTML).not.toContain('test-dummy-key')
+    expect(consoleOutput()).not.toContain('test-dummy-key')
     expect(document.querySelector('input[type="password"]')).toBeNull()
   })
 
@@ -165,8 +165,8 @@ describe('FE-41 API Keys tab (real backend)', () => {
     expect(String(put[0])).toMatch(/\/admin\/settings\/keys$/)
     expect(JSON.parse(put[1].body)).toEqual({ provider: 'gemini', value: SECRET })
     expect(screen.getAllByText('sk-...5555').length).toBeGreaterThan(0)
-    expect(document.body.textContent).not.toContain('SUPERSECRET')
-    expect(consoleOutput()).not.toContain('SUPERSECRET')
+    expect(document.body.textContent).not.toContain('test-dummy-key')
+    expect(consoleOutput()).not.toContain('test-dummy-key')
   })
 
   it('masks a raw secret even if the backend returns one by mistake', async () => {
@@ -178,7 +178,7 @@ describe('FE-41 API Keys tab (real backend)', () => {
     )
     renderPage()
     await screen.findByText('Gemini')
-    expect(document.body.textContent).not.toContain('SUPERSECRET')
+    expect(document.body.textContent).not.toContain('test-dummy-key')
     expect(screen.getByText(`sk-...${SECRET.slice(-4)}`)).toBeTruthy()
   })
 
@@ -195,7 +195,7 @@ describe('FE-41 API Keys tab (real backend)', () => {
     fireEvent.change(document.querySelector('input[type="password"]'), { target: { value: SECRET } })
     fireEvent.click(screen.getByText('Save key'))
     await screen.findByText('Key rejected')
-    expect(document.body.textContent).not.toContain('SUPERSECRET')
+    expect(document.body.textContent).not.toContain('test-dummy-key')
   })
 
   it('does not hide a 403 behind sample data', async () => {
