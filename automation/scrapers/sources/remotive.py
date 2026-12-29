@@ -38,6 +38,10 @@ _TRACKING_PARAMETERS = {
     "utm_content",
     "fbclid",
     "gclid",
+    "dclid",
+    "msclkid",
+    "mc_cid",
+    "mc_eid",
 }
 
 
@@ -209,15 +213,27 @@ class RemotiveScraper(BaseScraper):
                 source_url = urljoin(self.base_url, href)
                 source_url = self._canonicalize_url(source_url)
                 parsed_url = urlsplit(source_url)
+                if (
+                    parsed_url.scheme.lower() not in {"http", "https"}
+                    or parsed_url.hostname
+                    not in {"remotive.com", "www.remotive.com"}
+                ):
+                    continue
             except ValueError:
                 continue
-            if (
-                parsed_url.scheme not in {"http", "https"}
-                or parsed_url.hostname
-                not in {"remotive.com", "www.remotive.com"}
-            ):
-                continue
 
+            source_identifier = parsed_url.path.rstrip("/").rsplit("/", 1)[-1]
+            if not source_identifier:
+                continue
+            if parsed_url.query:
+                source_identifier = (
+                    f"{source_identifier}-"
+                    f"{hashlib.sha256(source_url.encode('utf-8')).hexdigest()}"
+                )
+            if len(source_identifier) > 255:
+                source_identifier = hashlib.sha256(
+                    source_url.encode("utf-8")
+                ).hexdigest()
             if source_url in seen_urls:
                 continue
 
@@ -232,9 +248,7 @@ class RemotiveScraper(BaseScraper):
 
             records.append(
                 {
-                    "source_identifier": hashlib.sha256(
-                        source_url.encode("utf-8")
-                    ).hexdigest(),
+                    "source_identifier": source_identifier,
                     "source_url": source_url,
                     "company_name": organization_name,
                     "title": title,
@@ -269,6 +283,7 @@ class RemotiveScraper(BaseScraper):
                     parsed_url.query, keep_blank_values=True
                 )
                 if key.casefold() not in _TRACKING_PARAMETERS
+                and not key.casefold().startswith("utm_")
             ]
         )
         return urlunsplit(

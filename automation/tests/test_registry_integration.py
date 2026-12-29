@@ -14,6 +14,7 @@ Seed data reference (database/seeds/001_demo.sql):
     ('hackathons',  'Devpost & Unstop',          is_enabled=True,  status='healthy')
     ('college_tpo', 'TPO Public Directories',    is_enabled=True,  status='healthy')
     ('startups',    'YCombinator Workatastartup',is_enabled=True,  status='healthy')
+    ('remotive',    'Remotive',                  is_enabled=True,  status='healthy')
 
 Key contract being tested:
   - ``load_registry_from_db`` only returns sources that are approved, enabled,
@@ -60,6 +61,7 @@ _SEED_ENABLED_ROWS: List[tuple] = [
     ("hackathons",  "Devpost & Unstop",            "https://unstop.com",                  True, "healthy"),
     ("internshala", "Internshala",                 "https://internshala.com",             True, "healthy"),
     ("naukri",      "Naukri Freshers",             "https://www.naukri.com/fresher-jobs", True, "healthy"),
+    ("remotive",    "Remotive",                   "https://remotive.com/remote-jobs",     True, "healthy"),
     ("startups",    "YCombinator Workatastartup",  "https://workatastartup.com",          True, "healthy"),
     ("workindia",   "WorkIndia",                   "https://www.workindia.in",             True, "healthy"),
 ]
@@ -67,7 +69,7 @@ _SEED_ENABLED_ROWS: List[tuple] = [
 # All source IDs present in the seed (enabled + disabled)
 _ALL_SEED_SOURCE_IDS = {
     "internshala", "naukri", "apna", "workindia",
-    "shine", "hackathons", "college_tpo", "startups",
+    "shine", "hackathons", "college_tpo", "startups", "remotive",
 }
 
 # Source IDs that are enabled=TRUE in the seed
@@ -280,15 +282,21 @@ class TestGetScraperClassWithSeedData:
     with seed-realistic DB rows.
     """
 
-    def test_all_enabled_healthy_seed_sources_reach_not_implemented_error(self):
+    def test_enabled_healthy_seed_sources_match_implementation_status(self):
         """
-        All 7 enabled seed sources pass the DB gate and reach
-        NotImplementedError (because no scraper class is registered yet).
+        Every enabled seed source passes the DB gate. Unimplemented sources
+        raise NotImplementedError; registered scrapers resolve successfully.
         """
         for source_id in _ENABLED_SEED_SOURCE_IDS:
             conn = _seed_conn()
-            with pytest.raises(NotImplementedError, match="not been implemented yet"):
-                get_scraper_class(source_id, conn=conn)
+            scraper_cls = _SCRAPER_CLASS_MAP[source_id]
+            if scraper_cls is None:
+                with pytest.raises(
+                    NotImplementedError, match="not been implemented yet"
+                ):
+                    get_scraper_class(source_id, conn=conn)
+            else:
+                assert get_scraper_class(source_id, conn=conn) is scraper_cls
 
     def test_disabled_seed_source_rejected_at_db_gate(self):
         """

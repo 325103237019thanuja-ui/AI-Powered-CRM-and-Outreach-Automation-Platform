@@ -46,7 +46,7 @@ def sample_html():
 def test_successful_job_extraction(scraper, sample_html):
     jobs = scraper.parse(sample_html)
     assert len(jobs) == 3
-    assert all(set(job) == {
+    expected_fields = {
         "source_identifier",
         "source_url",
         "company_name",
@@ -56,7 +56,10 @@ def test_successful_job_extraction(scraper, sample_html):
         "experience_text",
         "salary_text",
         "location",
-    } for job in jobs)
+    }
+    assert all(set(job) == expected_fields for job in jobs)
+    for job in jobs:
+        RawScraperItem.model_validate(job)
 
 
 def test_organization_name(scraper, sample_html):
@@ -77,7 +80,7 @@ def test_job_description(scraper, sample_html):
     assert "resolve product questions" in jobs[1]["description"]
 
 
-def test_experience_minimum_and_maximum(scraper, sample_html):
+def test_experience_text_matches_ingest_contract(scraper, sample_html):
     jobs = scraper.parse(sample_html)
     assert jobs[0]["experience_text"] == "2-4 years experience"
 
@@ -138,6 +141,24 @@ def test_conflicting_experience_values_are_ambiguous(scraper):
     assert scraper._experience("Experience required: 2 or 3 years") == (
         None,
         None,
+    )
+
+
+def test_description_skips_empty_matching_nodes(scraper):
+    html = """
+    <article class="job-listing">
+      <h2><a href="/remote-jobs/engineering/fallback-description-3004">
+        Backend Engineer • Example Systems
+      </a></h2>
+      <div class="description"></div>
+      <div itemprop="description">
+        Build and maintain reliable backend services for distributed teams.
+      </div>
+    </article>
+    """
+    job = scraper.parse(html)[0]
+    assert job["description"] == (
+        "Build and maintain reliable backend services for distributed teams."
     )
 
 
@@ -244,6 +265,12 @@ def test_description_falls_back_to_later_nonempty_element(scraper):
     )
 
 
+def test_source_identifier_is_derived_from_job_url(scraper, sample_html):
+    jobs = scraper.parse(sample_html)
+    assert jobs[0]["source_identifier"] == "python-developer-1001"
+    assert all(job["opportunity_type"] == "job" for job in jobs)
+
+
 def test_missing_or_malformed_job_urls_are_ignored(scraper):
     html = """
     <article class="job-listing">
@@ -346,6 +373,32 @@ def test_tracking_parameters_fragments_and_www_host_are_canonicalized(scraper):
     )
 
 
+def test_tracking_parameters_and_fragments_are_canonicalized(scraper):
+    html = """
+    <article class="job-listing">
+      <h2><a href="/remote-jobs/engineering/platform-engineer-3005?utm_source=newsletter#apply">
+        Platform Engineer • Example Systems
+      </a></h2>
+      <p class="description">
+        Build and maintain reliable platform services for distributed teams.
+      </p>
+    </article>
+    <article class="job-listing">
+      <h2><a href="https://www.remotive.com/remote-jobs/engineering/platform-engineer-3005?fbclid=tracking">
+        Platform Engineer • Example Systems
+      </a></h2>
+      <p class="description">
+        Build and maintain reliable platform services for distributed teams.
+      </p>
+    </article>
+    """
+    jobs = scraper.parse(html)
+    assert len(jobs) == 1
+    assert jobs[0]["source_url"] == (
+        "https://remotive.com/remote-jobs/engineering/platform-engineer-3005"
+    )
+
+
 def test_distinct_job_urls_are_not_deduplicated(scraper):
     html = """
     <article class="job-listing">
@@ -379,6 +432,7 @@ def test_distinct_nontracking_query_values_are_preserved(scraper):
     """
     jobs = scraper.parse(html)
     assert len(jobs) == 2
+    assert len({job["source_identifier"] for job in jobs}) == 2
     assert {job["source_url"] for job in jobs} == {
         "https://remotive.com/remote-jobs/engineering/role-9001?listing_id=one",
         "https://remotive.com/remote-jobs/engineering/role-9001?listing_id=two",
