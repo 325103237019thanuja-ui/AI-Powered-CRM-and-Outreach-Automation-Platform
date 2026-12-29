@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
-import { Modal } from '../../components/ui/Modal'
 import { Spinner, EmptyState, ErrorBanner } from '../../components/feedback/Spinner'
 import { can } from '../../utils/roles'
+import EnrichConfirmModal from './EnrichConfirmModal'
 import {
   DEFAULT_PROVIDER,
   MISSING_FIELD_LABELS,
@@ -20,8 +20,8 @@ import {
  *
  * Shows leads that still need verified contact details. The researcher ticks
  * rows, picks a provider per row, presses "Enrich Contact", confirms the credit
- * cost in a modal (FE-17 will replace the inline <ConfirmDialog> below with its
- * own EnrichConfirmModal.jsx), and the backend does the lookup.
+ * cost in the FE-17 EnrichConfirmModal (grouped by provider for mixed batches),
+ * and the backend does the lookup.
  *
  * All requests go through ../../api/enrichment.js -> our backend. Never to
  * ContactOut / Snov.io directly.
@@ -84,109 +84,6 @@ const OUTCOME_BADGES = {
 }
 
 /* ----------------------------------------------------------------------------
- * Credit confirmation dialog.
- * Inline for now. FE-17 (EnrichConfirmModal.jsx) can replace this component
- * and keep the same props.
- * ------------------------------------------------------------------------- */
-
-function ConfirmDialog({ isOpen, onClose, running, progress, items, budget, budgetError, onRetryBudget, onConfirm }) {
-  const totalCost = items.reduce((sum, item) => sum + item.cost, 0)
-
-  // how many records go to each provider
-  const byProvider = PROVIDERS.map((p) => {
-    const rows = items.filter((item) => item.provider === p.value)
-    return { ...p, count: rows.length, cost: rows.reduce((sum, item) => sum + item.cost, 0) }
-  }).filter((p) => p.count > 0)
-
-  const dailyLeft = budget ? Math.max(0, budget.dailyBudget - budget.dailyUsed) : null
-  const monthlyLeft = budget ? Math.max(0, budget.monthlyBudget - budget.monthlyUsed) : null
-  const overDaily = budget ? totalCost > dailyLeft : false
-  const overMonthly = budget ? totalCost > monthlyLeft : false
-  const blocked = overDaily || overMonthly
-
-  const canConfirm = !running && !!budget && !blocked && items.length > 0
-
-  return (
-    <Modal
-      isOpen={isOpen}
-      onClose={running ? () => {} : onClose}
-      title="Confirm enrichment & credit usage"
-    >
-      <table className="eq-summary">
-        <tbody>
-          <tr>
-            <td>Records selected</td>
-            <td>{items.length}</td>
-          </tr>
-          {byProvider.map((p) => (
-            <tr key={p.value}>
-              <td>
-                {p.label} <span className="eq-muted">({p.count} record{p.count === 1 ? '' : 's'})</span>
-              </td>
-              <td>{creditsText(p.cost)}</td>
-            </tr>
-          ))}
-          <tr>
-            <td>Total estimated cost</td>
-            <td>{creditsText(totalCost)}</td>
-          </tr>
-          <tr>
-            <td>Remaining daily budget</td>
-            <td>{budget ? `${dailyLeft} of ${budget.dailyBudget}` : '…'}</td>
-          </tr>
-          <tr>
-            <td>Remaining monthly budget</td>
-            <td>{budget ? `${monthlyLeft} of ${budget.monthlyBudget}` : '…'}</td>
-          </tr>
-        </tbody>
-      </table>
-
-      {budgetError && (
-        <div style={{ marginTop: '16px' }}>
-          <ErrorBanner message={`Could not load your credit budget: ${budgetError}`} onRetry={onRetryBudget} />
-        </div>
-      )}
-
-      {blocked && (
-        <div
-          role="alert"
-          style={{
-            marginTop: '16px', padding: '12px 16px', fontSize: '14px',
-            borderRadius: 'var(--radius-md)', border: '1px solid var(--color-score-low)',
-            backgroundColor: 'var(--color-score-low-bg)', color: 'var(--color-score-low)',
-          }}
-        >
-          This would use more credits than you have left{overDaily ? ' today' : ' this month'}. Deselect some
-          records or choose the cheaper provider.
-        </div>
-      )}
-
-      <p className="eq-muted" style={{ fontSize: '12px', marginTop: '16px' }}>
-        The cost is an estimate. The backend deducts the credits you confirm here, one lookup at a time.
-      </p>
-
-      {running && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '16px' }} aria-live="polite">
-          <Spinner size={20} />
-          <span style={{ fontSize: '14px' }}>
-            Enriching {progress.done} of {progress.total}…
-          </span>
-        </div>
-      )}
-
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '24px' }}>
-        <Button variant="secondary" onClick={onClose} disabled={running}>
-          Cancel
-        </Button>
-        <Button onClick={onConfirm} disabled={!canConfirm} isLoading={running}>
-          Confirm & Deduct Credits
-        </Button>
-      </div>
-    </Modal>
-  )
-}
-
-/* ----------------------------------------------------------------------------
  * Page
  * ------------------------------------------------------------------------- */
 
@@ -204,12 +101,16 @@ export default function EnrichmentQueuePage({ currentUser }) {
   const [processed, setProcessed] = useState([]) // finished this session
 
   const [phase, setPhase] = useState('idle') // idle | confirm | running
+  const [pendingGroups, setPendingGroups] = useState([]) // frozen provider-grouped batches
   const [progress, setProgress] = useState({ done: 0, total: 0 })
   const [budget, setBudget] = useState(null)
+  const [budgetLoading, setBudgetLoading] = useState(false)
   const [budgetError, setBudgetError] = useState(null)
   const [notice, setNotice] = useState(null)
 
   const headerCheckRef = useRef(null)
+  const isRunningRef = useRef(false)
+  const budgetLoadingRef = useRef(false)
 
   /* ---- load the queue ---- */
 
@@ -265,6 +166,7 @@ export default function EnrichmentQueuePage({ currentUser }) {
   /* ---- selection ---- */
 
   function toggleRow(id) {
+    if (phase !== 'idle' || budgetLoadingRef.current) return
     setSelected((prev) => {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
@@ -274,15 +176,17 @@ export default function EnrichmentQueuePage({ currentUser }) {
   }
 
   function toggleAll() {
+    if (phase !== 'idle' || budgetLoadingRef.current) return
     setSelected(allSelected ? new Set() : new Set(rows.map((row) => row.id)))
   }
 
   function setProviderFor(id, value) {
+    if (phase !== 'idle' || budgetLoadingRef.current) return
     setProviders((prev) => ({ ...prev, [id]: value }))
   }
 
   function setProviderForSelected(value) {
-    if (!value) return
+    if (!value || phase !== 'idle' || budgetLoadingRef.current) return
     setProviders((prev) => {
       const next = { ...prev }
       selected.forEach((id) => {
@@ -294,70 +198,193 @@ export default function EnrichmentQueuePage({ currentUser }) {
 
   /* ---- enrichment flow ---- */
 
-  function loadBudget() {
+  const loadBudget = useCallback(async () => {
+    if (budgetLoadingRef.current) return null
+    budgetLoadingRef.current = true
+    setBudgetLoading(true)
     setBudget(null)
     setBudgetError(null)
-    getCreditBudget()
-      .then(setBudget)
-      .catch((err) => setBudgetError(err?.message || 'Unknown error'))
+    try {
+      const data = await getCreditBudget()
+      setBudget(data)
+      return data
+    } catch (err) {
+      setBudgetError(err?.message || 'Unknown error')
+      return null
+    } finally {
+      budgetLoadingRef.current = false
+      setBudgetLoading(false)
+    }
+  }, [])
+
+  function buildProviderGroups(items) {
+    return PROVIDERS.map((p) => {
+      const groupItems = items.filter((item) => item.provider === p.value)
+      return {
+        provider: p.value,
+        providerLabel: p.label,
+        items: groupItems,
+        estimatedCredits: groupItems.reduce((sum, item) => sum + item.cost, 0),
+      }
+    }).filter((g) => g.items.length > 0)
   }
 
-  function openConfirm() {
-    if (selectedItems.length === 0) return // button is disabled anyway
+  async function openConfirm() {
+    if (selectedItems.length === 0 || phase !== 'idle' || budgetLoadingRef.current) return
+    const groups = buildProviderGroups(selectedItems)
+    if (groups.length === 0) return
+
     setNotice(null)
-    setPhase('confirm')
-    loadBudget()
+    setPendingGroups(groups)
+    const loadedBudget = await loadBudget()
+    if (loadedBudget) {
+      setPhase('confirm')
+    } else {
+      setPendingGroups([])
+    }
   }
 
   function closeConfirm() {
-    if (phase !== 'running') setPhase('idle')
+    if (isRunningRef.current || phase === 'running') return
+    budgetLoadingRef.current = false
+    setBudgetLoading(false)
+    const hadRemaining = pendingGroups.length > 0
+    const cancelledLabels = pendingGroups.map((g) => g.providerLabel).join(', ')
+    setPendingGroups([])
+    setPhase('idle')
+    if (hadRemaining && processed.length > 0) {
+      setNotice((prev) => prev || {
+        kind: 'success',
+        message: `Cancelled remaining provider group (${cancelledLabels}). No further requests sent.`,
+      })
+    }
   }
 
   async function handleConfirm() {
-    const items = selectedItems
+    if (isRunningRef.current || pendingGroups.length === 0) return
+    const currentGroup = pendingGroups[0]
+    let remainingGroups = pendingGroups.slice(1)
+
+    isRunningRef.current = true
     setPhase('running')
-    setProgress({ done: 0, total: items.length })
+    setProgress({ done: 0, total: currentGroup.items.length })
 
-    const results = await enrichLeads(
-      items.map(({ leadId, provider }) => ({ leadId, provider })),
-      { onProgress: (done, totalCount) => setProgress({ done, total: totalCount }) }
-    )
+    try {
+      const results = await enrichLeads(
+        currentGroup.items.map(({ leadId, provider, cost }) => ({
+          leadId,
+          provider,
+          confirmedCredits: cost,
+        })),
+        { onProgress: (done, totalCount) => setProgress({ done, total: totalCount }) }
+      )
 
-    const byId = new Map(rows.map((row) => [row.id, row]))
-    const leftQueue = results.filter((r) => r.status === 'enriched' || r.status === 'needs_research')
-    const failed = results.filter((r) => r.status === 'failed' || r.status === 'skipped')
-    const leftIds = new Set(leftQueue.map((r) => r.leadId))
+      const byId = new Map(rows.map((row) => [row.id, row]))
+      const completed = results.filter((r) => r.status === 'enriched' || r.status === 'needs_research')
+      const failed = results.filter((r) => r.status === 'failed' || r.status === 'skipped')
+      const completedIds = new Set(completed.map((r) => r.leadId))
 
-    // Done leads leave the queue (enriched) or are parked as "needs research".
-    setRows((prev) => prev.filter((row) => !leftIds.has(row.id)))
-    setTotal((t) => Math.max(0, t - leftIds.size))
-    setSelected((prev) => new Set([...prev].filter((id) => !leftIds.has(id))))
-    setProcessed((prev) => [
-      ...leftQueue.map((r) => ({
-        id: r.leadId,
-        organization_name: byId.get(r.leadId)?.organization_name || r.leadId,
-        provider: r.provider,
-        status: r.status,
-        creditsUsed: r.creditsUsed,
-      })),
-      ...prev,
-    ])
-    setRowErrors(Object.fromEntries(failed.map((r) => [r.leadId, r.error])))
+      // Reconcile strictly against the authoritative refreshed queue.
+      let refreshFailedMessage = null
+      try {
+        const refreshed = await getEnrichmentQueue()
+        const refreshedIds = new Set(refreshed.items.map((item) => item.id))
 
-    const enrichedCount = results.filter((r) => r.status === 'enriched').length
-    const researchCount = results.filter((r) => r.status === 'needs_research').length
-    const creditsUsed = results.reduce((sum, r) => sum + (r.creditsUsed || 0), 0)
-    const parts = []
-    if (enrichedCount) parts.push(`${enrichedCount} enriched`)
-    if (researchCount) parts.push(`${researchCount} marked needs research`)
-    if (failed.length) parts.push(`${failed.length} not completed`)
-    setNotice({
-      kind: failed.length ? 'error' : 'success',
-      message: `${parts.join(', ')}. ${creditsText(creditsUsed)} used.`,
-    })
+        setRows(refreshed.items)
+        setTotal(refreshed.total)
+        setSelected((prev) => new Set([...prev].filter((id) => refreshedIds.has(id))))
+        setError(null)
 
-    setPhase('idle')
+        // Preserve pending mixed-provider groups for records still in the queue.
+        remainingGroups = remainingGroups
+          .map((group) => {
+            const keptItems = group.items.filter((item) => refreshedIds.has(item.leadId))
+            return {
+              ...group,
+              items: keptItems,
+              estimatedCredits: keptItems.reduce((sum, item) => sum + item.cost, 0),
+            }
+          })
+          .filter((group) => group.items.length > 0)
+
+        setRowErrors((prev) => {
+          const next = { ...prev }
+          Object.keys(next).forEach((id) => {
+            if (!refreshedIds.has(id) || completedIds.has(id)) delete next[id]
+          })
+          failed.forEach((r) => {
+            next[r.leadId] = r.error
+          })
+          return next
+        })
+      } catch (refreshErr) {
+        refreshFailedMessage = refreshErr?.message || 'Unable to refresh the enrichment queue'
+        setError(`Queue refresh failed after enrichment: ${refreshFailedMessage}`)
+        setRowErrors((prev) => {
+          const next = { ...prev }
+          failed.forEach((r) => {
+            next[r.leadId] = r.error
+          })
+          return next
+        })
+      }
+
+      setProcessed((prev) => [
+        ...completed.map((r) => ({
+          id: r.leadId,
+          organization_name: byId.get(r.leadId)?.organization_name || r.leadId,
+          provider: r.provider,
+          status: r.status,
+          creditsUsed: r.creditsUsed,
+        })),
+        ...prev,
+      ])
+
+      const enrichedCount = results.filter((r) => r.status === 'enriched').length
+      const researchCount = results.filter((r) => r.status === 'needs_research').length
+      const knownCredits = results.filter((r) => typeof r.creditsUsed === 'number')
+      const creditsUsedTotal = knownCredits.reduce((sum, r) => sum + r.creditsUsed, 0)
+      const parts = []
+      if (enrichedCount) parts.push(`${enrichedCount} enriched`)
+      if (researchCount) parts.push(`${researchCount} marked needs research`)
+      if (failed.length) parts.push(`${failed.length} not completed`)
+      const creditsSummary = knownCredits.length > 0
+        ? ` ${creditsText(creditsUsedTotal)} used.`
+        : ''
+      const refreshNote = refreshFailedMessage
+        ? ` Could not refresh queue: ${refreshFailedMessage}. Displayed rows were not removed.`
+        : ''
+      const nextGroupNote = remainingGroups.length > 0
+        ? ` Next: confirm ${remainingGroups[0].providerLabel} (${remainingGroups[0].items.length} record${remainingGroups[0].items.length === 1 ? '' : 's'}).`
+        : ''
+
+      setNotice({
+        kind: failed.length || refreshFailedMessage ? 'error' : 'success',
+        message: `${currentGroup.providerLabel}: ${parts.join(', ')}.${creditsSummary}${refreshNote}${nextGroupNote}`,
+      })
+
+      if (remainingGroups.length > 0) {
+        setPendingGroups(remainingGroups)
+        const refreshedBudget = await loadBudget()
+        if (refreshedBudget) {
+          setPhase('confirm')
+        } else {
+          setPendingGroups([])
+          setPhase('idle')
+        }
+      } else {
+        setPendingGroups([])
+        setPhase('idle')
+      }
+    } finally {
+      isRunningRef.current = false
+    }
   }
+
+  const activeGroup = pendingGroups[0] || null
+  const dailyRemaining = budget ? Math.max(0, budget.dailyBudget - budget.dailyUsed) : null
+  const monthlyRemaining = budget ? Math.max(0, budget.monthlyBudget - budget.monthlyUsed) : null
+  const isBusy = phase !== 'idle' || budgetLoading
 
   /* ---- render ---- */
 
@@ -384,10 +411,36 @@ export default function EnrichmentQueuePage({ currentUser }) {
             confirmation first.
           </p>
         </div>
-        <Button variant="secondary" onClick={() => load()} disabled={loading || phase === 'running'}>
+        <Button variant="secondary" onClick={() => load()} disabled={loading || isBusy}>
           ↻ Refresh
         </Button>
       </div>
+
+      {budgetError && (
+        <ErrorBanner
+          message={`Could not load your credit budget: ${budgetError}`}
+          onRetry={openConfirm}
+        />
+      )}
+
+      {phase === 'running' && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            display: 'flex', alignItems: 'center', gap: '12px',
+            padding: '12px 16px', fontSize: '14px',
+            borderRadius: 'var(--radius-md)', border: '1px solid var(--color-border)',
+            backgroundColor: 'var(--color-bg-surface)',
+          }}
+        >
+          <Spinner size={20} />
+          <span>
+            Enriching {activeGroup ? `${activeGroup.providerLabel} — ` : ''}
+            {progress.done} of {progress.total}…
+          </span>
+        </div>
+      )}
 
       {notice && (
         notice.kind === 'error' ? (
@@ -418,7 +471,7 @@ export default function EnrichmentQueuePage({ currentUser }) {
             <select
               className="eq-select"
               value=""
-              disabled={selectedItems.length === 0}
+              disabled={selectedItems.length === 0 || isBusy}
               onChange={(e) => setProviderForSelected(e.target.value)}
               aria-label="Set provider for all selected rows"
             >
@@ -431,7 +484,7 @@ export default function EnrichmentQueuePage({ currentUser }) {
             </select>
           </label>
         </div>
-        <Button onClick={openConfirm} disabled={selectedItems.length === 0 || phase !== 'idle'}>
+        <Button onClick={openConfirm} disabled={selectedItems.length === 0 || isBusy}>
           Enrich Contact{selectedItems.length > 0 ? ` (${selectedItems.length})` : ''}
         </Button>
       </div>
@@ -456,6 +509,7 @@ export default function EnrichmentQueuePage({ currentUser }) {
                     type="checkbox"
                     className="eq-check"
                     checked={allSelected}
+                    disabled={isBusy}
                     onChange={toggleAll}
                     aria-label="Select all rows"
                   />
@@ -478,6 +532,7 @@ export default function EnrichmentQueuePage({ currentUser }) {
                         type="checkbox"
                         className="eq-check"
                         checked={isSelected}
+                        disabled={isBusy}
                         onChange={() => toggleRow(row.id)}
                         aria-label={`Select ${row.organization_name}`}
                       />
@@ -504,8 +559,10 @@ export default function EnrichmentQueuePage({ currentUser }) {
                     </td>
                     <td className="eq-td">
                       <div className="eq-flags">
-                        {row.missing_fields.length === 0 ? (
-                          <span className="eq-muted">—</span>
+                        {!Array.isArray(row.missing_fields) ? (
+                          <span className="eq-muted">Unavailable</span>
+                        ) : row.missing_fields.length === 0 ? (
+                          <span className="eq-muted">None missing</span>
                         ) : (
                           row.missing_fields.map((field) => (
                             <Badge key={field} variant="warning">
@@ -519,6 +576,7 @@ export default function EnrichmentQueuePage({ currentUser }) {
                       <select
                         className="eq-select"
                         value={provider}
+                        disabled={isBusy}
                         onChange={(e) => setProviderFor(row.id, e.target.value)}
                         aria-label={`Provider for ${row.organization_name}`}
                       >
@@ -570,7 +628,7 @@ export default function EnrichmentQueuePage({ currentUser }) {
                       <td className="eq-td">
                         <Badge variant={badge.variant}>{badge.label}</Badge>
                       </td>
-                      <td className="eq-td">{item.creditsUsed}</td>
+                      <td className="eq-td">{item.creditsUsed == null ? '—' : item.creditsUsed}</td>
                     </tr>
                   )
                 })}
@@ -580,17 +638,19 @@ export default function EnrichmentQueuePage({ currentUser }) {
         </section>
       )}
 
-      <ConfirmDialog
-        isOpen={phase === 'confirm' || phase === 'running'}
-        onClose={closeConfirm}
-        running={phase === 'running'}
-        progress={progress}
-        items={selectedItems}
-        budget={budget}
-        budgetError={budgetError}
-        onRetryBudget={loadBudget}
-        onConfirm={handleConfirm}
-      />
+      {activeGroup && (
+        <EnrichConfirmModal
+          isOpen={phase === 'confirm'}
+          onClose={closeConfirm}
+          onConfirm={handleConfirm}
+          provider={activeGroup.providerLabel}
+          selectedRecords={activeGroup.items}
+          selectedCount={activeGroup.items.length}
+          estimatedCredits={activeGroup.estimatedCredits}
+          remainingDailyCredits={dailyRemaining}
+          remainingMonthlyCredits={monthlyRemaining}
+        />
+      )}
     </div>
   )
 }
