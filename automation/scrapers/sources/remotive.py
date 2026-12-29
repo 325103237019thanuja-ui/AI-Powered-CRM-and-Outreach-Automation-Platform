@@ -9,7 +9,7 @@ network fetcher uses the project's existing requests dependency.
 from html.parser import HTMLParser
 import re
 from typing import Any, Dict, List, Optional, Union
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import requests
 
@@ -122,6 +122,40 @@ def _clean_optional(value: Optional[str]) -> Optional[str]:
     return value or None
 
 
+
+_TRACKING_QUERY_KEYS = {
+    "fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid",
+    "ref", "source", "campaign",
+}
+
+
+def _canonicalize_job_url(url: str) -> str:
+    """Remove URL noise that must not create a second listing identity."""
+    parsed = urlsplit(url)
+    hostname = (parsed.hostname or "").lower()
+    if hostname == "www.remotive.com":
+        hostname = "remotive.com"
+
+    port = parsed.port
+    netloc = hostname
+    if port and not (
+        (parsed.scheme.lower() == "http" and port == 80)
+        or (parsed.scheme.lower() == "https" and port == 443)
+    ):
+        netloc = f"{hostname}:{port}"
+
+    path = parsed.path.rstrip("/") or "/"
+    query = sorted(
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key.lower() not in _TRACKING_QUERY_KEYS
+        and not key.lower().startswith("utm_")
+    )
+    return urlunsplit(
+        (parsed.scheme.lower(), netloc, path, urlencode(query, doseq=True), "")
+    )
+
+
 class RemotiveScraper(BaseScraper):
     """Scraper for Remotive public remote job listings."""
 
@@ -191,35 +225,52 @@ class RemotiveScraper(BaseScraper):
             try:
                 source_url = urljoin(self.base_url, href)
                 parsed_url = urlsplit(source_url)
+                if (
+                    parsed_url.scheme.lower() not in {"http", "https"}
+                    or parsed_url.hostname
+                    not in {"remotive.com", "www.remotive.com"}
+                ):
+                    continue
+                source_url = _canonicalize_job_url(source_url)
+                parsed_url = urlsplit(source_url)
             except ValueError:
                 continue
-            if (
-                parsed_url.scheme not in {"http", "https"}
-                or parsed_url.hostname
-                not in {"remotive.com", "www.remotive.com"}
-            ):
-                continue
 
+            source_identifier = parsed_url.path.rstrip("/").rsplit("/", 1)[-1]
+            if not source_identifier or len(source_identifier) > 255:
+                continue
             if source_url in seen_urls:
                 continue
             seen_urls.add(source_url)
 
-            organization_name = self._organization_name(card, anchor_company)
+            company_name = self._organization_name(card, anchor_company)
+            if not company_name:
+                continue
+
             description = self._description(card)
-            experience_min, experience_max = self._experience(card_text)
+            experience = self._experience(card_text)
+            experience_text = None
+            if experience is not None:
+                minimum, maximum = experience
+                if minimum == maximum == 0:
+                    experience_text = "No experience required"
+                elif minimum == maximum:
+                    experience_text = f"{minimum} years"
+                else:
+                    experience_text = f"{minimum}-{maximum} years"
             salary_text = self._salary(card)
 
             records.append(
                 {
-                    "organization_name": organization_name,
+                    "source_identifier": source_identifier,
+                    "source_url": source_url,
+                    "company_name": company_name,
                     "title": title,
                     "description": description,
-                    "experience_min": experience_min,
-                    "experience_max": experience_max,
+                    "opportunity_type": "job",
+                    "experience_text": experience_text,
                     "salary_text": salary_text,
                     "location": "Remote",
-                    "source_url": source_url,
-                    "source_name": "remotive",
                 }
             )
 
@@ -310,7 +361,9 @@ class RemotiveScraper(BaseScraper):
                 [node.attr("itemprop"), node.attr("class"), node.attr("name")]
             ).lower()
             if "description" in attributes:
-                return _clean_optional(node.text())
+                value = _clean_optional(node.text())
+                if value:
+                    return value
         for node in _walk(card):
             if node.tag == "p":
                 value = _clean_optional(node.text())
