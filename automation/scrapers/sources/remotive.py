@@ -6,10 +6,17 @@ The parser supports synthetic fixtures and public listing HTML, while the
 network fetcher uses the project's existing requests dependency.
 """
 
-from html.parser import HTMLParser
+import hashlib
 import re
+from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional, Union
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import (
+    parse_qsl,
+    urlencode,
+    urljoin,
+    urlsplit,
+    urlunsplit,
+)
 
 import requests
 
@@ -22,6 +29,16 @@ from automation.scrapers.base import (
 )
 from automation.scrapers.normalizer import normalize_experience
 from automation.scrapers.registry import register_scraper
+
+_TRACKING_PARAMETERS = {
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "fbclid",
+    "gclid",
+}
 
 
 class _Node:
@@ -190,6 +207,7 @@ class RemotiveScraper(BaseScraper):
 
             try:
                 source_url = urljoin(self.base_url, href)
+                source_url = self._canonicalize_url(source_url)
                 parsed_url = urlsplit(source_url)
             except ValueError:
                 continue
@@ -202,28 +220,66 @@ class RemotiveScraper(BaseScraper):
 
             if source_url in seen_urls:
                 continue
-            seen_urls.add(source_url)
 
             organization_name = self._organization_name(card, anchor_company)
+            if not organization_name:
+                continue
+            seen_urls.add(source_url)
+
             description = self._description(card)
-            experience_min, experience_max = self._experience(card_text)
+            experience_text = self._experience_text(card_text)
             salary_text = self._salary(card)
 
             records.append(
                 {
-                    "organization_name": organization_name,
+                    "source_identifier": hashlib.sha256(
+                        source_url.encode("utf-8")
+                    ).hexdigest(),
+                    "source_url": source_url,
+                    "company_name": organization_name,
                     "title": title,
                     "description": description,
-                    "experience_min": experience_min,
-                    "experience_max": experience_max,
+                    "opportunity_type": "job",
+                    "experience_text": experience_text,
                     "salary_text": salary_text,
                     "location": "Remote",
-                    "source_url": source_url,
-                    "source_name": "remotive",
                 }
             )
 
         return records
+
+    @staticmethod
+    def _canonicalize_url(source_url: str) -> str:
+        parsed_url = urlsplit(source_url)
+        hostname = (parsed_url.hostname or "").lower()
+        if hostname == "www.remotive.com":
+            hostname = "remotive.com"
+
+        port = parsed_url.port
+        if port is not None and not (
+            (parsed_url.scheme.lower() == "http" and port == 80)
+            or (parsed_url.scheme.lower() == "https" and port == 443)
+        ):
+            hostname = f"{hostname}:{port}"
+
+        query = urlencode(
+            [
+                (key, value)
+                for key, value in parse_qsl(
+                    parsed_url.query, keep_blank_values=True
+                )
+                if key.casefold() not in _TRACKING_PARAMETERS
+            ]
+        )
+        return urlunsplit(
+            (
+                parsed_url.scheme.lower(),
+                hostname,
+                parsed_url.path,
+                query,
+                "",
+            )
+        )
 
     def _find_card(self, anchor: _Node) -> _Node:
         card = anchor
@@ -310,13 +366,25 @@ class RemotiveScraper(BaseScraper):
                 [node.attr("itemprop"), node.attr("class"), node.attr("name")]
             ).lower()
             if "description" in attributes:
-                return _clean_optional(node.text())
+                value = _clean_optional(node.text())
+                if value:
+                    return value
         for node in _walk(card):
             if node.tag == "p":
                 value = _clean_optional(node.text())
                 if value and len(value) >= 40:
                     return value
         return None
+
+    def _experience_text(self, card_text: str) -> Optional[str]:
+        experience_min, experience_max = self._experience(card_text)
+        if experience_min is None or experience_max is None:
+            return None
+        if experience_min == 0:
+            return "No experience required"
+        if experience_min == experience_max:
+            return f"{experience_min} years experience"
+        return f"{experience_min}-{experience_max} years experience"
 
     def _experience(
         self,
