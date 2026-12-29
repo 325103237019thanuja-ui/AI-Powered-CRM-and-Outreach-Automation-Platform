@@ -9,12 +9,11 @@
  *        body: { provider: 'contactout' | 'snov', confirmed_credits: integer >= 1 }
  *   GET  /system/health                   -> daily / monthly credit usage + budget
  *
- * Mock mode: when VITE_USE_MOCKS=true (or the backend is unreachable) the same
- * contract is served from the fixtures below, so the page can be built and
- * demoed fully offline.
+ * Mock mode: when VITE_USE_MOCKS=true the same contract is served from the
+ * fixtures below so the page can be demoed offline. In real mode, network and
+ * API errors propagate as genuine errors instead of falling back to mocks.
  */
 import { apiClient } from './client'
-import { listLeads } from './leads'
 
 const USE_MOCKS = import.meta.env.VITE_USE_MOCKS === 'true'
 
@@ -31,9 +30,8 @@ export const PROVIDERS = [
 ]
 export const DEFAULT_PROVIDER = 'contactout'
 
-// FRONTEND ESTIMATE ONLY (credits per lookup). The backend is the source of
-// truth for what is really deducted; change these numbers if pricing changes.
-export const CREDITS_PER_LOOKUP = { contactout: 2, snov: 1 }
+// Aligned with current backend mock estimate (backend/app/services/enrichment_service.py).
+export const CREDITS_PER_LOOKUP = { contactout: 1, snov: 1 }
 
 export const MISSING_FIELD_LABELS = {
   email: 'Email',
@@ -107,24 +105,31 @@ async function mockEnrich(leadId, { provider, confirmed_credits: credits }) {
 
 /**
  * Turns a lead from the API into one queue row.
- * Works with the plain LeadSummary (no contact info yet) and also with richer
- * objects that carry contact_name / missing_fields / contacts.
+ * Uses the first deterministically ordered contact so contact_name and
+ * missing_fields always represent the same contact.
  */
 export function normalizeQueueItem(lead) {
-  const contacts = Array.isArray(lead.contacts) ? lead.contacts : []
-  const contactName = lead.contact_name || lead.recruiter_name || contacts[0]?.name || null
+  const hasContactsArray = Array.isArray(lead.contacts)
+  const contacts = hasContactsArray ? lead.contacts : []
+  const primaryContact = contacts.length > 0 ? contacts[0] : null
+  const contactName = lead.contact_name || lead.recruiter_name || primaryContact?.name || null
 
   let missing = Array.isArray(lead.missing_fields) ? lead.missing_fields : null
   if (!missing) {
-    const have = new Set()
-    contacts.forEach((c) =>
-      (c.methods || []).forEach((m) => {
+    if (hasContactsArray) {
+      const have = new Set()
+      ;(primaryContact?.methods || []).forEach((m) => {
+        if (!m?.value) return
         // an email only counts once it is verified deliverable
         if (m.kind === 'email' && m.verified_status !== 'deliverable') return
         have.add(m.kind)
       })
-    )
-    missing = ALL_FIELDS.filter((field) => !have.has(field))
+      missing = ALL_FIELDS.filter((field) => !have.has(field))
+    } else {
+      // Contact details unavailable from summary response; null distinguishes
+      // "not retrieved" from genuinely having zero missing fields ([]).
+      missing = null
+    }
   }
 
   return {
@@ -136,6 +141,12 @@ export function normalizeQueueItem(lead) {
     score: lead.score,
     discovered_at: lead.discovered_at,
   }
+}
+
+function isBudgetExceededError(err) {
+  if (!err || err.status !== 422) return false
+  if (err.code === 'CREDIT_LIMIT' || err.code === 'BUDGET_EXCEEDED') return true
+  return /credit.*(limit|budget|exceeded)|budget.*exceeded/i.test(String(err.message || ''))
 }
 
 /* ----------------------------------------------------------------------------
@@ -153,15 +164,38 @@ export async function getEnrichmentQueue() {
     return { items, total: items.length }
   }
 
-  const result = await listLeads({
-    page: 1,
-    pageSize: QUEUE_PAGE_SIZE,
-    sortBy: 'discovered_at',
-    sortOrder: 'desc',
-    filters: { status: QUEUE_STATUS },
+  const query = new URLSearchParams({
+    page: '1',
+    page_size: String(QUEUE_PAGE_SIZE),
+    sort_by: 'discovered_at',
+    sort_order: 'desc',
+    status: QUEUE_STATUS,
   })
-  const items = (result.items || []).map(normalizeQueueItem)
-  return { items, total: result.total ?? items.length }
+  const result = await apiClient(`/leads?${query.toString()}`)
+  const rawItems = Array.isArray(result?.items) ? result.items : []
+
+  const hydrated = await Promise.all(
+    rawItems.map(async (lead) => {
+      const hasContactInfo =
+        Array.isArray(lead.contacts) ||
+        Array.isArray(lead.missing_fields) ||
+        Boolean(lead.contact_name) ||
+        Boolean(lead.recruiter_name)
+      if (hasContactInfo || lead.id == null) {
+        return lead
+      }
+      try {
+        const detail = await apiClient(`/leads/${encodeURIComponent(lead.id)}`)
+        return detail ? { ...lead, ...detail, id: lead.id } : lead
+      } catch (err) {
+        if (err?.code === 'NETWORK_ERROR') throw err
+        return lead
+      }
+    })
+  )
+
+  const items = hydrated.map(normalizeQueueItem)
+  return { items, total: result?.total ?? items.length }
 }
 
 /**
@@ -171,17 +205,12 @@ export async function getEnrichmentQueue() {
 export async function getCreditBudget() {
   if (USE_MOCKS) return mockBudget()
 
-  try {
-    const data = await apiClient('/system/health')
-    return {
-      dailyUsed: data.daily_credits_used ?? 0,
-      dailyBudget: data.daily_credit_budget ?? 0,
-      monthlyUsed: data.monthly_credits_used ?? 0,
-      monthlyBudget: data.monthly_credit_budget ?? 0,
-    }
-  } catch (err) {
-    if (err?.code === 'NETWORK_ERROR') return mockBudget()
-    throw err
+  const data = await apiClient('/system/health')
+  return {
+    dailyUsed: data.daily_credits_used ?? 0,
+    dailyBudget: data.daily_credit_budget ?? 0,
+    monthlyUsed: data.monthly_credits_used ?? 0,
+    monthlyBudget: data.monthly_credit_budget ?? 0,
   }
 }
 
@@ -195,23 +224,18 @@ export async function enrichLead(leadId, { provider, confirmedCredits }) {
 
   if (USE_MOCKS) return mockEnrich(leadId, body)
 
-  try {
-    return await apiClient(`/leads/${encodeURIComponent(leadId)}/enrich`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    })
-  } catch (err) {
-    if (err?.code === 'NETWORK_ERROR') return mockEnrich(leadId, body)
-    throw err
-  }
+  return apiClient(`/leads/${encodeURIComponent(leadId)}/enrich`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
 }
 
 /**
  * Enrich several leads, one after the other (the backend endpoint is per lead).
- * If the backend says the budget is exceeded (HTTP 422) we STOP, so we never
- * keep hammering a provider after the limit is hit.
+ * If the backend explicitly reports credit/budget exhaustion (HTTP 422), STOP so
+ * we do not keep calling the provider after the limit is hit.
  *
- * @param {Array<{leadId: string, provider: string}>} items
+ * @param {Array<{leadId: string, provider: string, confirmedCredits?: number}>} items
  * @param {{onProgress?: (done:number, total:number) => void}} [options]
  * @returns {Promise<Array<{leadId, provider, status, creditsUsed, error?}>>}
  *   status is 'enriched' | 'needs_research' | 'failed' | 'skipped'
@@ -221,7 +245,8 @@ export async function enrichLeads(items, { onProgress } = {}) {
   let stopReason = null
 
   for (let i = 0; i < items.length; i += 1) {
-    const { leadId, provider } = items[i]
+    const { leadId, provider, confirmedCredits } = items[i]
+    const approvedCredits = confirmedCredits ?? estimateCredits(provider)
 
     if (stopReason) {
       results.push({ leadId, provider, status: 'skipped', creditsUsed: 0, error: stopReason })
@@ -229,15 +254,38 @@ export async function enrichLeads(items, { onProgress } = {}) {
       try {
         const res = await enrichLead(leadId, {
           provider,
-          confirmedCredits: estimateCredits(provider),
+          confirmedCredits: approvedCredits,
         })
-        const foundSomething = (res?.contact?.methods || []).length > 0
-        results.push({
-          leadId,
-          provider,
-          status: foundSomething ? 'enriched' : 'needs_research',
-          creditsUsed: res?.credits_used ?? 0,
-        })
+
+        const hasMethodsArray = Array.isArray(res?.contact?.methods)
+        let outcome = null
+        if (res?.status === 'needs_research') {
+          outcome = 'needs_research'
+        } else if (hasMethodsArray) {
+          outcome = res.contact.methods.length > 0 ? 'enriched' : 'needs_research'
+        } else if (res?.status === 'success' || res?.contact_id || res?.request_id) {
+          outcome = 'enriched'
+        }
+
+        const reportedCredits =
+          res?.credits_used ?? res?.confirmed_credits ?? res?.estimated_credits ?? null
+
+        if (!outcome) {
+          results.push({
+            leadId,
+            provider,
+            status: 'failed',
+            creditsUsed: reportedCredits,
+            error: 'Unexpected enrichment response from server',
+          })
+        } else {
+          results.push({
+            leadId,
+            provider,
+            status: outcome,
+            creditsUsed: reportedCredits,
+          })
+        }
       } catch (err) {
         results.push({
           leadId,
@@ -246,7 +294,7 @@ export async function enrichLeads(items, { onProgress } = {}) {
           creditsUsed: 0,
           error: err?.message || 'Enrichment failed',
         })
-        if (err?.status === 422) stopReason = 'Skipped: credit budget exceeded'
+        if (isBudgetExceededError(err)) stopReason = 'Skipped: credit budget exceeded'
       }
     }
 
