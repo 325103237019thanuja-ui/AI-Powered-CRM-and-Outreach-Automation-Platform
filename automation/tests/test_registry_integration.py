@@ -14,6 +14,7 @@ Seed data reference (database/seeds/001_demo.sql):
     ('hackathons',  'Devpost & Unstop',          is_enabled=True,  status='healthy')
     ('college_tpo', 'TPO Public Directories',    is_enabled=True,  status='healthy')
     ('startups',    'YCombinator Workatastartup',is_enabled=True,  status='healthy')
+    ('weworkremotely', 'We Work Remotely',       is_enabled=True,  status='healthy')
 
 Key contract being tested:
   - ``load_registry_from_db`` only returns sources that are approved, enabled,
@@ -60,14 +61,16 @@ _SEED_ENABLED_ROWS: List[tuple] = [
     ("hackathons",  "Devpost & Unstop",            "https://unstop.com",                  True, "healthy"),
     ("internshala", "Internshala",                 "https://internshala.com",             True, "healthy"),
     ("naukri",      "Naukri Freshers",             "https://www.naukri.com/fresher-jobs", True, "healthy"),
-    ("startups",    "YCombinator Workatastartup",  "https://workatastartup.com",          True, "healthy"),
-    ("workindia",   "WorkIndia",                   "https://www.workindia.in",             True, "healthy"),
+    ("startups",       "YCombinator Workatastartup",  "https://workatastartup.com",          True, "healthy"),
+    ("weworkremotely", "We Work Remotely",            "https://weworkremotely.com",          True, "healthy"),
+    ("workindia",      "WorkIndia",                   "https://www.workindia.in",             True, "healthy"),
 ]
 
 # All source IDs present in the seed (enabled + disabled)
 _ALL_SEED_SOURCE_IDS = {
     "internshala", "naukri", "apna", "workindia",
     "shine", "hackathons", "college_tpo", "startups",
+    "weworkremotely",
 }
 
 # Source IDs that are enabled=TRUE in the seed
@@ -236,9 +239,9 @@ class TestLoadRegistryFromDbWithSeedData:
         finally:
             _SCRAPER_CLASS_MAP["naukri"] = original
 
-    def test_all_seven_enabled_seed_sources_can_appear_when_all_registered(self):
+    def test_all_enabled_seed_sources_can_appear_when_all_registered(self):
         """
-        If every scraper is registered, all 7 enabled seed sources appear.
+        If every scraper is registered, all 8 enabled seed sources appear.
         """
         originals = dict(_SCRAPER_CLASS_MAP)
         try:
@@ -282,13 +285,25 @@ class TestGetScraperClassWithSeedData:
 
     def test_all_enabled_healthy_seed_sources_reach_not_implemented_error(self):
         """
-        All 7 enabled seed sources pass the DB gate and reach
-        NotImplementedError (because no scraper class is registered yet).
+        All unimplemented enabled seed sources pass the DB gate and reach
+        NotImplementedError (while implemented built-ins like weworkremotely
+        resolve directly to their scraper class).
         """
         for source_id in _ENABLED_SEED_SOURCE_IDS:
             conn = _seed_conn()
-            with pytest.raises(NotImplementedError, match="not been implemented yet"):
-                get_scraper_class(source_id, conn=conn)
+            if _SCRAPER_CLASS_MAP[source_id] is not None:
+                resolved = get_scraper_class(source_id, conn=conn)
+                assert issubclass(resolved, BaseScraper)
+            else:
+                with pytest.raises(NotImplementedError, match="not been implemented yet"):
+                    get_scraper_class(source_id, conn=conn)
+
+    def test_weworkremotely_resolves_automatically_with_seed_conn(self):
+        """Built-in weworkremotely scraper resolves without manual register_scraper()."""
+        conn = _seed_conn()
+        resolved = get_scraper_class("weworkremotely", conn=conn)
+        assert issubclass(resolved, BaseScraper)
+        assert resolved.__name__ == "WeWorkRemotelyScraper"
 
     def test_disabled_seed_source_rejected_at_db_gate(self):
         """
