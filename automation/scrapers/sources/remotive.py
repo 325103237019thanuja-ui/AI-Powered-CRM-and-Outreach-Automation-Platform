@@ -211,7 +211,6 @@ class RemotiveScraper(BaseScraper):
 
             try:
                 source_url = urljoin(self.base_url, href)
-                source_url = self._canonicalize_url(source_url)
                 parsed_url = urlsplit(source_url)
                 if (
                     parsed_url.scheme.lower() not in {"http", "https"}
@@ -219,6 +218,8 @@ class RemotiveScraper(BaseScraper):
                     not in {"remotive.com", "www.remotive.com"}
                 ):
                     continue
+                source_url = self._canonicalize_url(source_url)
+                parsed_url = urlsplit(source_url)
             except ValueError:
                 continue
 
@@ -270,10 +271,7 @@ class RemotiveScraper(BaseScraper):
             hostname = "remotive.com"
 
         port = parsed_url.port
-        if port is not None and not (
-            (parsed_url.scheme.lower() == "http" and port == 80)
-            or (parsed_url.scheme.lower() == "https" and port == 443)
-        ):
+        if port is not None and port not in {80, 443}:
             hostname = f"{hostname}:{port}"
 
         query = urlencode(
@@ -288,9 +286,9 @@ class RemotiveScraper(BaseScraper):
         )
         return urlunsplit(
             (
-                parsed_url.scheme.lower(),
+                "https",
                 hostname,
-                parsed_url.path,
+                parsed_url.path.rstrip("/") or "/",
                 query,
                 "",
             )

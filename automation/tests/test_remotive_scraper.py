@@ -399,6 +399,61 @@ def test_tracking_parameters_and_fragments_are_canonicalized(scraper):
     )
 
 
+@pytest.mark.parametrize(
+    ("first_url", "second_url"),
+    [
+        (
+            "http://remotive.com/remote-jobs/engineering/role-9001",
+            "https://remotive.com/remote-jobs/engineering/role-9001",
+        ),
+        (
+            "https://remotive.com/remote-jobs/engineering/role-9001/",
+            "https://remotive.com/remote-jobs/engineering/role-9001",
+        ),
+        (
+            "https://www.remotive.com/remote-jobs/engineering/role-9001",
+            "https://remotive.com/remote-jobs/engineering/role-9001",
+        ),
+        (
+            "https://remotive.com/remote-jobs/engineering/role-9001?utm_source=feed",
+            "https://remotive.com/remote-jobs/engineering/role-9001",
+        ),
+        (
+            "HTTP://WWW.REMOTIVE.COM/remote-jobs/engineering/role-9001/",
+            "https://remotive.com/remote-jobs/engineering/role-9001",
+        ),
+    ],
+    ids=[
+        "http-and-https",
+        "trailing-slash",
+        "www-hostname",
+        "tracking-query",
+        "combined-scheme-slash-www-and-host-case",
+    ],
+)
+def test_equivalent_urls_are_canonicalized_before_deduplication(
+    scraper, first_url, second_url
+):
+    html = f"""
+    <article class="job-listing">
+      <h2><a href="{first_url}">
+        Systems Engineer • Example Systems
+      </a></h2>
+    </article>
+    <article class="job-listing">
+      <h2><a href="{second_url}">
+        Systems Engineer • Example Systems
+      </a></h2>
+    </article>
+    """
+    jobs = scraper.parse(html)
+    assert len(jobs) == 1
+    assert jobs[0]["source_url"] == (
+        "https://remotive.com/remote-jobs/engineering/role-9001"
+    )
+    assert jobs[0]["source_identifier"] == "role-9001"
+
+
 def test_distinct_job_urls_are_not_deduplicated(scraper):
     html = """
     <article class="job-listing">
