@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>We Work Remotely - Sample Public Listings</title>
+</head>
+<body>
+  <div class="jobs-container">
+    <section class="jobs">
+      <article>
+        <h2>Full-Stack Programming Jobs</h2>
+        <ul>
+          <!-- 1. Standard listing with explicit salary and experience range in description -->
+          <li class="feature">
+            <div class="tooltip--flag-logo">
+              <a href="/company/acme-cloud">
+                <div class="flag-logo"></div>
+              </a>
+            </div>
+            <a href="/remote-jobs/acme-cloud-junior-python-developer">
+              <span class="company">Acme Cloud</span>
+              <span class="title">Junior Python Developer</span>
+              <span class="region company">Anywhere in the World</span>
+            </a>
+            <p class="description">
+              Build FastAPI services and PostgreSQL pipelines. Requires 2-4 years of experience.
+            </p>
+            <span class="salary">$80,000 - $110,000 USD</span>
+          </li>
+
+          <!-- 2. Listing with fresher experience phrasing, inline salary in description, and absolute URL -->
+          <li>
+            <div class="tooltip--flag-logo">
+              <a href="/company/northstar-labs">
+                <div class="flag-logo"></div>
+              </a>
+            </div>
+            <a href="https://weworkremotely.com/remote-jobs/northstar-labs-associate-qa-engineer">
+              <span class="company">Northstar Labs</span>
+              <span class="title">Associate QA Engineer</span>
+              <span class="region company">USA Only</span>
+            </a>
+            <p class="description">
+              Fresher friendly remote role working on automated API tests. Compensation: $55k - $65k per year.
+            </p>
+          </li>
+
+          <!-- 3. Minimal listing missing description, salary, and experience -->
+          <li>
+            <a href="/remote-jobs/pixelcraft-studio-frontend-intern">
+              <span class="company">Pixelcraft Studio</span>
+              <span class="title">Frontend Intern</span>
+              <span class="region company">Europe Only</span>
+            </a>
+          </li>
+
+          <!-- 4. Explicit experience tag without description -->
+          <li>
+            <a href="/remote-jobs/vector-data-backend-engineer">
+              <span class="company">Vector Data</span>
+              <span class="title">Backend Engineer</span>
+            </a>
+            <span class="experience">3 years</span>
+            <span class="salary">Not specified</span>
+          </li>
+
+          <!-- 5. Non-job view-all link (must be skipped) -->
+          <li class="view-all">
+            <a href="/categories/remote-full-stack-programming-jobs">View all 120 jobs</a>
+          </li>
+
+          <!-- 6. Malformed entry missing title (must be skipped) -->
+          <li>
+            <a href="/remote-jobs/broken-entry-no-title">
+              <span class="company">Broken Corp</span>
+            </a>
+          </li>
+
+          <!-- 7. Malformed entry missing company name (must be skipped) -->
+          <li>
+            <a href="/remote-jobs/broken-entry-no-company">
+              <span class="title">Mystery Role</span>
+            </a>
+          </li>
+
+          <!-- 8. Malformed entry with non-http javascript link (must be skipped) -->
+          <li>
+            <a href="javascript:void(0)">
+              <span class="company">Unsafe Link Co</span>
+              <span class="title">Ignored Role</span>
+            </a>
+          </li>
+        </ul>
+      </article>
+    </section>
+  </div>
+</body>
+</html>

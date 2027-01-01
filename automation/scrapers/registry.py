@@ -50,8 +50,9 @@ _SCRAPER_CLASS_MAP: Dict[str, Optional[Type[BaseScraper]]] = {
     "workindia": None,     # BE-28
     "shine": None,         # BE-29
     "hackathons": None,    # BE-30
-    "college_tpo": None,   # BE-31
-    "startups": None,      # BE-32
+    "college_tpo": None,    # BE-31
+    "startups": None,       # BE-32
+    "weworkremotely": None,  # BE-80
 }
 
 
@@ -392,3 +393,26 @@ def run_scraper(
     )
     instance = scraper_cls(source_id=key, base_url=base_url)
     return instance.run()
+
+
+# ---------------------------------------------------------------------------
+# Built-in scraper auto-registration
+# ---------------------------------------------------------------------------
+
+_BUILTINS_LOADED = False
+
+
+def _ensure_builtin_scrapers_loaded() -> None:
+    """Imports and registers built-in scraper modules once per process."""
+    global _BUILTINS_LOADED
+    if _BUILTINS_LOADED:
+        return
+    _BUILTINS_LOADED = True
+
+    from automation.scrapers.sources.weworkremotely import WeWorkRemotelyScraper
+
+    if _SCRAPER_CLASS_MAP.get("weworkremotely") is None:
+        register_scraper("weworkremotely", WeWorkRemotelyScraper)
+
+
+_ensure_builtin_scrapers_loaded()

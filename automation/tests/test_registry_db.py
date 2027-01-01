@@ -130,8 +130,9 @@ _SEED_ENABLED = [
     ("hackathons",  "Devpost & Unstop",           "https://unstop.com"),
     ("internshala", "Internshala",                "https://internshala.com"),
     ("naukri",      "Naukri Freshers",            "https://www.naukri.com/fresher-jobs"),
-    ("startups",    "YCombinator Workatastartup", "https://workatastartup.com"),
-    ("workindia",   "WorkIndia",                  "https://www.workindia.in"),
+    ("startups",       "YCombinator Workatastartup", "https://workatastartup.com"),
+    ("weworkremotely", "We Work Remotely",           "https://weworkremotely.com"),
+    ("workindia",      "WorkIndia",                  "https://www.workindia.in"),
 ]
 _SEED_DISABLED = [
     ("shine", "Shine Freshers", "https://www.shine.com"),
@@ -392,13 +393,13 @@ class TestFetchEnabledSourcesRealDB:
         assert row["status"] == "healthy"
 
     def test_seed_enabled_sources_all_appear(self, pg_sources):
-        """Insert the 7 is_enabled=TRUE sources from 001_demo.sql; all 7 must appear."""
+        """Insert the 8 is_enabled=TRUE sources from 001_demo.sql; all 8 must appear."""
         for source_id, name, base_url in _SEED_ENABLED:
             _insert(pg_sources, id=source_id, name=name,
                     base_url=base_url, is_enabled=True, status="healthy")
 
         result = fetch_enabled_sources(pg_sources)
-        assert len(result) == 7
+        assert len(result) == 8
         for source_id, _, _ in _SEED_ENABLED:
             assert source_id in result
 
